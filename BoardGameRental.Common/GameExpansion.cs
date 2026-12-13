@@ -17,4 +17,11 @@ public sealed class GameExpansion : CatalogItem
         NewScenarios = newScenarios;
         AdditionalPlayerSlots = additionalPlayerSlots;
     }
+
+    public static GameExpansion CreateNew(Guid baseGameId = default)
+    {
+        var random = Random.Shared;
+        return new GameExpansion($"Доповнення {random.Next(1000, 10000)}", random.Next(10, 51),
+            random.Next(6, 17), baseGameId, random.Next(1, 11), random.Next(0, 4));
+    }
 }
