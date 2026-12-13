@@ -1,65 +1,93 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 using BoardGameRental.Common;
 
 namespace BoardGameRental.Demo;
 
 public static class Program
 {
-    public static void Main(string[] args)
+    public static async Task<int> Main(string[] args)
     {
         Console.OutputEncoding = Encoding.UTF8;
         CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("uk-UA");
-        string filePath = args.Length == 0 ? "rental-catalog.json" : args[0];
-        var storage = new CrudService<CatalogItem>();
-        ICrudService<CatalogItem> catalog = storage;
 
-        var game = new BoardGame("Мандрівні острови", 45m, 10, 2, 4, 60);
-        var expansion = new GameExpansion("Маяки півночі", 25m, 10, game.Id, 4, 1);
-        var secondGame = new BoardGame("Лісові стежки", 35m, 8, 2, 5, 35);
+        const int gameCount = 1200;
+        string filePath = args.Length == 0 ? "lab2-catalog.json" : args[0];
+        ICrudServiceAsync<CatalogItem> catalog = new CrudServiceAsync<CatalogItem>(filePath);
 
-        Console.WriteLine("ПРОКАТ НАСТІЛЬНИХ ІГОР");
-        Console.WriteLine();
-        Console.WriteLine("[Create] Додано гру, доповнення та ще одну гру.");
-        catalog.Create(game);
-        catalog.Create(expansion);
-        catalog.Create(secondGame);
-        Console.WriteLine("[ReadAll] Каталог після додавання:");
-        foreach (var item in catalog.ReadAll())
+        await Parallel.ForEachAsync(Enumerable.Range(0, gameCount), async (i, _) =>
         {
-            Console.WriteLine($"  {item.ToDisplayLine()}");
+            BoardGame game = BoardGame.CreateNew();
+            if (!await catalog.CreateAsync(game))
+            {
+                throw new InvalidOperationException("Не вдалося додати гру.");
+            }
+
+            if (i % 4 == 0 && !await catalog.CreateAsync(GameExpansion.CreateNew(game.Id)))
+            {
+                throw new InvalidOperationException("Не вдалося додати доповнення.");
+            }
+        });
+
+        CatalogItem[] snapshot = (await catalog.ReadAllAsync()).ToArray();
+        BoardGame[] games = snapshot.OfType<BoardGame>().ToArray();
+        GameExpansion[] expansions = snapshot.OfType<GameExpansion>().ToArray();
+
+        Console.WriteLine("Лабораторна робота №2. Прокат настільних ігор");
+        Console.WriteLine($"Паралельно створено записів: {snapshot.Length}");
+        Console.WriteLine($"Ігор: {games.Length}. Доповнень: {expansions.Length}.");
+        Console.WriteLine($"Обхід через IEnumerable: {catalog.Count()} записів.");
+        Console.WriteLine();
+        Console.WriteLine("Показник                        |   Мін. |  Макс. |   Сер.");
+        PrintStats("Ігри: тариф, грн/доба", games.Select(game => game.DailyRate));
+        PrintStats("Ігри: мін. вік", games.Select(game => (decimal)game.MinimumAge));
+        PrintStats("Ігри: мін. гравців", games.Select(game => (decimal)game.MinPlayers));
+        PrintStats("Ігри: макс. гравців", games.Select(game => (decimal)game.MaxPlayers));
+        PrintStats("Ігри: тривалість, хв", games.Select(game => (decimal)game.DurationMinutes));
+        PrintStats("Доповнення: тариф, грн/доба", expansions.Select(item => item.DailyRate));
+        PrintStats("Доповнення: мін. вік", expansions.Select(item => (decimal)item.MinimumAge));
+        PrintStats("Доповнення: сценарії", expansions.Select(item => (decimal)item.NewScenarios));
+        PrintStats("Доповнення: дод. місця", expansions.Select(item => (decimal)item.AdditionalPlayerSlots));
+
+        Console.WriteLine();
+        var page = await catalog.ReadAllAsync(page: 2, amount: 5);
+        Console.WriteLine($"Пагінація: на сторінці 2 є {page.Count()} записів.");
+
+        // AutoResetEvent подає робочому потоку сигнал, що знімок можна перевіряти.
+        using var snapshotReady = new AutoResetEvent(false);
+        int linkedExpansions = 0;
+        var worker = new Thread(() =>
+        {
+            snapshotReady.WaitOne();
+            var gameIds = games.Select(game => game.Id).ToHashSet();
+            linkedExpansions = expansions.Count(item => gameIds.Contains(item.BaseGameId));
+        });
+        worker.Start();
+        snapshotReady.Set();
+        worker.Join();
+        Console.WriteLine($"AutoResetEvent: підтверджено {linkedExpansions} зв’язків із грою.");
+
+        bool[] saved = await Task.WhenAll(catalog.SaveAsync(), catalog.SaveAsync());
+        Console.WriteLine($"Успішних збережень через SemaphoreSlim: {saved.Count(result => result)} з 2.");
+        if (!saved.All(result => result))
+        {
+            Console.Error.WriteLine("Не вдалося зберегти каталог.");
+            return 1;
         }
 
-        Console.WriteLine();
-        Console.WriteLine($"[Read] За ідентифікатором: {catalog.Read(game.Id).Title}");
-        Console.WriteLine($"[Метод] Прокат гри на 3 доби: {game.CalculateRentalCost(3):0.00} грн.");
-        Console.WriteLine($"[Статичний метод] Тариф 45 грн допустимий: {(CatalogItem.IsValidDailyRate(45m) ? "так" : "ні")}.");
+        Console.WriteLine($"Файл: {Path.GetFileName(filePath)}.");
+        return 0;
+    }
 
-        var updatedGame = new BoardGame(game.Title, 50m, game.MinimumAge, 2, 5, 60) { Id = game.Id };
-        catalog.Update(updatedGame);
-        Console.WriteLine($"[Update] Новий тариф: {catalog.Read(game.Id).DailyRate:0.00} грн/доба.");
-        catalog.Remove(secondGame);
-        Console.WriteLine($"[Remove] Видалено «{secondGame.Title}». Залишилось: {catalog.ReadAll().Count()}.");
-
-        var customer = new RentalCustomer("Олена Коваль", "old@example.com", "R-001");
-        customer.EmailChanged += (changed, oldEmail) =>
-            Console.WriteLine($"[Подія] {changed.FullName}: {oldEmail} -> {changed.Email}");
-        customer.ChangeEmail("new@example.com");
-
-        Console.WriteLine();
-        storage.Save(filePath);
-        Console.WriteLine($"[Save] Каталог збережено у {Path.GetFileName(filePath)}.");
-
-        var restored = new CrudService<CatalogItem>();
-        restored.Load(filePath);
-        var restoredGame = (BoardGame)restored.Read(game.Id);
-        var restoredExpansion = (GameExpansion)restored.Read(expansion.Id);
-        Console.WriteLine($"[Load] В окремому сервісі відновлено записів: {restored.ReadAll().Count()}.");
-        Console.WriteLine($"  Гра: {restoredGame.Title} | до {restoredGame.MaxPlayers} гравців.");
-        Console.WriteLine($"  Доповнення: {restoredExpansion.Title} | сценаріїв: {restoredExpansion.NewScenarios}.");
-        Console.WriteLine($"  Зв’язок із базовою грою: {(restoredExpansion.BaseGameId == restoredGame.Id ? "відновлено" : "втрачено")}.");
+    private static void PrintStats(string label, IEnumerable<decimal> values)
+    {
+        decimal[] data = values.ToArray();
+        Console.WriteLine($"{label,-30}  | {data.Min(),6:0.##} | {data.Max(),6:0.##} | {data.Average(),6:0.00}");
     }
 }
