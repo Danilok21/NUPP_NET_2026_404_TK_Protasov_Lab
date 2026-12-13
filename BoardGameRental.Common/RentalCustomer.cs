@@ -37,4 +37,10 @@ public sealed class RentalCustomer : IIdentifiable
         Email = newEmail;
         EmailChanged?.Invoke(this, oldEmail);
     }
+
+    public static RentalCustomer CreateNew()
+    {
+        string number = Guid.NewGuid().ToString("N")[..10];
+        return new RentalCustomer($"Клієнт {number}", $"renter-{number}@example.com", $"R-{number}");
+    }
 }
