@@ -1,93 +1,107 @@
 using System;
-using System.Collections.Generic;
-using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
-using System.Threading;
 using System.Threading.Tasks;
-using BoardGameRental.Common;
+using BoardGameRental.Infrastructure;
+using BoardGameRental.Infrastructure.Models;
+using Microsoft.EntityFrameworkCore;
 
 namespace BoardGameRental.Demo;
 
 public static class Program
 {
-    public static async Task<int> Main(string[] args)
+    public static async Task Main(string[] args)
     {
         Console.OutputEncoding = Encoding.UTF8;
-        CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("uk-UA");
+        string path = args.Length == 0 ? "lab3-rental.db" : args[0];
+        await using var db = BoardGameRentalContextFactory.Open(path);
+        await db.Database.MigrateAsync();
+        await AddDemoDataAsync(db);
 
-        const int gameCount = 1200;
-        string filePath = args.Length == 0 ? "lab2-catalog.json" : args[0];
-        ICrudServiceAsync<CatalogItem> catalog = new CrudServiceAsync<CatalogItem>(filePath);
+        var repository = new EfRepository<CatalogItemModel>(db);
+        var service = new RepositoryCrudService<CatalogItemModel>(repository);
 
-        await Parallel.ForEachAsync(Enumerable.Range(0, gameCount), async (i, _) =>
-        {
-            BoardGame game = BoardGame.CreateNew();
-            if (!await catalog.CreateAsync(game))
-            {
-                throw new InvalidOperationException("Не вдалося додати гру.");
-            }
-
-            if (i % 4 == 0 && !await catalog.CreateAsync(GameExpansion.CreateNew(game.Id)))
-            {
-                throw new InvalidOperationException("Не вдалося додати доповнення.");
-            }
-        });
-
-        CatalogItem[] snapshot = (await catalog.ReadAllAsync()).ToArray();
-        BoardGame[] games = snapshot.OfType<BoardGame>().ToArray();
-        GameExpansion[] expansions = snapshot.OfType<GameExpansion>().ToArray();
-
-        Console.WriteLine("Лабораторна робота №2. Прокат настільних ігор");
-        Console.WriteLine($"Паралельно створено записів: {snapshot.Length}");
-        Console.WriteLine($"Ігор: {games.Length}. Доповнень: {expansions.Length}.");
-        Console.WriteLine($"Обхід через IEnumerable: {catalog.Count()} записів.");
+        Console.WriteLine("Лабораторна робота №3. Прокат настільних ігор");
+        Console.WriteLine($"SQLite: {Path.GetFileName(path)}");
+        Console.WriteLine($"Міграція: {(await db.Database.GetAppliedMigrationsAsync()).Last()}");
         Console.WriteLine();
-        Console.WriteLine("Показник                        |   Мін. |  Макс. |   Сер.");
-        PrintStats("Ігри: тариф, грн/доба", games.Select(game => game.DailyRate));
-        PrintStats("Ігри: мін. вік", games.Select(game => (decimal)game.MinimumAge));
-        PrintStats("Ігри: мін. гравців", games.Select(game => (decimal)game.MinPlayers));
-        PrintStats("Ігри: макс. гравців", games.Select(game => (decimal)game.MaxPlayers));
-        PrintStats("Ігри: тривалість, хв", games.Select(game => (decimal)game.DurationMinutes));
-        PrintStats("Доповнення: тариф, грн/доба", expansions.Select(item => item.DailyRate));
-        PrintStats("Доповнення: мін. вік", expansions.Select(item => (decimal)item.MinimumAge));
-        PrintStats("Доповнення: сценарії", expansions.Select(item => (decimal)item.NewScenarios));
-        PrintStats("Доповнення: дод. місця", expansions.Select(item => (decimal)item.AdditionalPlayerSlots));
 
-        Console.WriteLine();
-        var page = await catalog.ReadAllAsync(page: 2, amount: 5);
-        Console.WriteLine($"Пагінація: на сторінці 2 є {page.Count()} записів.");
-
-        // AutoResetEvent подає робочому потоку сигнал, що знімок можна перевіряти.
-        using var snapshotReady = new AutoResetEvent(false);
-        int linkedExpansions = 0;
-        var worker = new Thread(() =>
+        var temporaryGame = new BoardGameModel
         {
-            snapshotReady.WaitOne();
-            var gameIds = games.Select(game => game.Id).ToHashSet();
-            linkedExpansions = expansions.Count(item => gameIds.Contains(item.BaseGameId));
-        });
-        worker.Start();
-        snapshotReady.Set();
-        worker.Join();
-        Console.WriteLine($"AutoResetEvent: підтверджено {linkedExpansions} зв’язків із грою.");
+            Title = "Пробна гра", DailyRate = 25m, MinimumAge = 8,
+            MinPlayers = 2, MaxPlayers = 4, DurationMinutes = 30
+        };
+        bool created = await service.CreateAsync(temporaryGame);
+        await service.SaveAsync();
+        var added = await service.ReadAsync(temporaryGame.Id);
+        Console.WriteLine($"Create / Read: {added.Title}, тариф {added.DailyRate:0} грн (додано: {Yes(created)}).");
 
-        bool[] saved = await Task.WhenAll(catalog.SaveAsync(), catalog.SaveAsync());
-        Console.WriteLine($"Успішних збережень через SemaphoreSlim: {saved.Count(result => result)} з 2.");
-        if (!saved.All(result => result))
+        added.DailyRate = 35m;
+        bool updated = await service.UpdateAsync(added);
+        await service.SaveAsync();
+        var edited = await service.ReadAsync(added.Id);
+        Console.WriteLine($"Update: новий тариф {edited.DailyRate:0} грн (оновлено: {Yes(updated)}).");
+
+        bool removed = await service.RemoveAsync(edited);
+        await service.SaveAsync();
+        Console.WriteLine($"Delete: пробну гру видалено ({Yes(removed)}).");
+
+        var catalog = (await service.ReadAllAsync()).ToArray();
+        Console.WriteLine($"ReadAll: у каталозі {catalog.Length} позиції.");
+        Console.WriteLine("Сторінка 1 (2 позиції):");
+        foreach (var item in await service.ReadAllAsync(page: 1, amount: 2))
         {
-            Console.Error.WriteLine("Не вдалося зберегти каталог.");
-            return 1;
+            Console.WriteLine($"  {item.Title} ({item.DailyRate:0} грн/доба)");
         }
 
-        Console.WriteLine($"Файл: {Path.GetFileName(filePath)}.");
-        return 0;
+        var gameWithExpansions = await db.BoardGames.AsNoTracking().Include(game => game.Expansions)
+            .SingleAsync(game => game.Title == "Мандрівні острови");
+        Console.WriteLine($"1:N: «{gameWithExpansions.Title}» має {gameWithExpansions.Expansions.Count} доповнення.");
+
+        var customer = await db.RentalCustomers.AsNoTracking().Include(item => item.Card).SingleAsync();
+        Console.WriteLine($"1:1: {customer.FullName}, картка {customer.MemberNumber}, пункт {customer.Card?.PickupPoint}.");
     }
 
-    private static void PrintStats(string label, IEnumerable<decimal> values)
+    private static string Yes(bool value) => value ? "так" : "ні";
+
+    private static async Task AddDemoDataAsync(BoardGameRentalContext db)
     {
-        decimal[] data = values.ToArray();
-        Console.WriteLine($"{label,-30}  | {data.Min(),6:0.##} | {data.Max(),6:0.##} | {data.Average(),6:0.00}");
+        if (await db.BoardGames.AnyAsync())
+        {
+            return;
+        }
+
+        var islands = new BoardGameModel
+        {
+            Title = "Мандрівні острови", DailyRate = 45m, MinimumAge = 10,
+            MinPlayers = 2, MaxPlayers = 4, DurationMinutes = 60,
+            Expansions =
+            {
+                new GameExpansionModel
+                {
+                    Title = "Маяки півночі", DailyRate = 25m, MinimumAge = 10,
+                    NewScenarios = 4, AdditionalPlayerSlots = 1
+                },
+                new GameExpansionModel
+                {
+                    Title = "Далекі береги", DailyRate = 30m, MinimumAge = 10,
+                    NewScenarios = 5, AdditionalPlayerSlots = 0
+                }
+            }
+        };
+        var forest = new BoardGameModel
+        {
+            Title = "Лісові стежки", DailyRate = 35m, MinimumAge = 8,
+            MinPlayers = 2, MaxPlayers = 5, DurationMinutes = 35
+        };
+        db.BoardGames.AddRange(islands, forest);
+        db.RentalCustomers.Add(new RentalCustomerModel
+        {
+            FullName = "Олена Коваль", Email = "renter@example.com", MemberNumber = "R-001",
+            Card = new RentalCardModel { PickupPoint = "Центр", IsActive = true }
+        });
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
     }
 }

@@ -8,6 +8,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "BoardGameRental.Console", "
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "BoardGameRental.Tests", "BoardGameRental.Tests\BoardGameRental.Tests.csproj", "{86701F14-D749-4F39-9AA4-C0221CD11F25}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "BoardGameRental.Infrastructure", "BoardGameRental.Infrastructure\BoardGameRental.Infrastructure.csproj", "{EB277FCA-E623-45C0-84EB-DB274C462F2E}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -26,5 +28,9 @@ Global
 		{86701F14-D749-4F39-9AA4-C0221CD11F25}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{86701F14-D749-4F39-9AA4-C0221CD11F25}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{86701F14-D749-4F39-9AA4-C0221CD11F25}.Release|Any CPU.Build.0 = Release|Any CPU
+		{EB277FCA-E623-45C0-84EB-DB274C462F2E}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{EB277FCA-E623-45C0-84EB-DB274C462F2E}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{EB277FCA-E623-45C0-84EB-DB274C462F2E}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{EB277FCA-E623-45C0-84EB-DB274C462F2E}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 EndGlobal
