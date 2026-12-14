@@ -1,9 +1,10 @@
 using BoardGameRental.Infrastructure.Models;
+using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore;
 
 namespace BoardGameRental.Infrastructure;
 
-public sealed class BoardGameRentalContext : DbContext
+public sealed class BoardGameRentalContext : IdentityDbContext<ApplicationUser>
 {
     public BoardGameRentalContext(DbContextOptions<BoardGameRentalContext> options) : base(options)
     {
@@ -17,6 +18,8 @@ public sealed class BoardGameRentalContext : DbContext
 
     protected override void OnModelCreating(ModelBuilder builder)
     {
+        base.OnModelCreating(builder);
+
         builder.Entity<CatalogItemModel>(item =>
         {
             item.UseTptMappingStrategy();
