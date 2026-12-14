@@ -1,0 +1,43 @@
+name: Lab 3 verification
+on:
+  push:
+    branches: [lab3-check]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Build and generate migration
+        run: |
+          dotnet tool install --tool-path "$RUNNER_TEMP/ef" --version 8.0.11 dotnet-ef
+          dotnet build BoardGameRental.sln --configuration Release
+          "$RUNNER_TEMP/ef/dotnet-ef" migrations add InitialCreate --project BoardGameRental.Infrastructure --startup-project BoardGameRental.Infrastructure --output-dir Migrations
+      - name: Apply migration and run the console
+        run: |
+          dotnet run --project BoardGameRental.Console -- lab3-rental.db | tee lab3-console.txt
+          dotnet run --project BoardGameRental.Tests
+      - name: Verify SQLite and export results
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import base64, gzip, sqlite3, textwrap
+          db = sqlite3.connect("lab3-rental.db")
+          assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+          assert not db.execute("PRAGMA foreign_key_check").fetchall()
+          for table, count in {"CatalogItems": 4, "BoardGames": 2, "GameExpansions": 2, "RentalCustomers": 1, "RentalCards": 1, "__EFMigrationsHistory": 1}.items():
+              actual = db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+              assert actual == count, (table, actual)
+              print(f"SQLite table {table}: {actual} rows")
+          db.close()
+          files = sorted(Path("BoardGameRental.Infrastructure/Migrations").glob("*.cs"))
+          assert len(files) == 3, files
+          for path in files + [Path("lab3-rental.db"), Path("lab3-console.txt")]:
+              encoded = base64.b64encode(gzip.compress(path.read_bytes(), mtime=0)).decode()
+              for i, part in enumerate(textwrap.wrap(encoded, width=320)):
+                  print(f"LAB3DATA|{path.name}|{i}|{part}")
+          PY
