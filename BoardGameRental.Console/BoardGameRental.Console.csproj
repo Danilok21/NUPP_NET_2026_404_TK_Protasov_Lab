@@ -5,6 +5,6 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="..\BoardGameRental.Common\BoardGameRental.Common.csproj" />
+    <ProjectReference Include="..\BoardGameRental.Infrastructure\BoardGameRental.Infrastructure.csproj" />
   </ItemGroup>
 </Project>
