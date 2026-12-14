@@ -1,0 +1,106 @@
+name: Lab 4 API verification
+on:
+  push:
+    branches: [lab4-check]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Build .NET 8 solution
+        run: dotnet build BoardGameRental.sln --configuration Release
+      - name: Run HTTP checks
+        env:
+          ASPNETCORE_ENVIRONMENT: Development
+          ASPNETCORE_URLS: http://127.0.0.1:5080
+        run: |
+          cp lab3-rental.db "$RUNNER_TEMP/lab4-rental.db"
+          DatabasePath="$RUNNER_TEMP/lab4-rental.db" dotnet run --project BoardGameRental.REST -c Release --no-build --no-launch-profile > server.log 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          if ! python - <<'PY'
+          import base64, gzip, json, time, textwrap
+          from urllib.request import Request, urlopen
+          from urllib.error import HTTPError, URLError
+
+          base = 'http://127.0.0.1:5080'
+          log = []
+
+          def request(group, method, path, status, data=None):
+              req = Request(base + path, method=method)
+              if data is not None:
+                  req.add_header('Content-Type', 'application/json')
+                  req.data = json.dumps(data).encode()
+              try:
+                  response = urlopen(req, timeout=5)
+              except HTTPError as error:
+                  response = error
+              with response:
+                  raw = response.read()
+                  body = json.loads(raw) if raw else None
+                  assert response.status == status, (method, path, response.status, raw)
+                  entry = dict(group=group, method=method, path=path, status=status,
+                               sent=data, body=body, location=response.headers.get('Location'))
+                  if status == 400 and isinstance(body, dict):
+                      entry['body'] = {'errors': body.get('errors')}
+                  log.append(entry)
+                  print(f'{method} {path} -> {status}')
+                  return body, entry['location']
+
+          for i in range(50):
+              try:
+                  with urlopen(base + '/swagger/v1/swagger.json', timeout=2) as response:
+                      spec = json.load(response)
+                  break
+              except URLError:
+                  time.sleep(0.35)
+          else:
+              raise RuntimeError('API did not start.')
+          assert set(spec['paths']['/api/board-games']) == {'get', 'post'}
+          assert set(spec['paths']['/api/customers/{id}']) == {'get', 'put', 'delete'}
+
+          game = {'title':'Test game', 'dailyRate':42, 'minimumAge':8,
+                  'minPlayers':2, 'maxPlayers':4, 'durationMinutes':45}
+          original, _ = request('games', 'GET', '/api/board-games?page=1&amount=1', 200)
+          assert len(original) == 1 and 'databaseId' not in original[0]
+          board, location = request('games', 'POST', '/api/board-games', 201, game)
+          path = '/api/board-games/' + board['id']
+          assert location == base + path and board['title'] == game['title']
+          read, _ = request('games', 'GET', path, 200)
+          assert read == board
+          request('games', 'PUT', path, 204, {**game, 'dailyRate':50})
+          read, _ = request('games', 'GET', path, 200)
+          assert read['dailyRate'] == 50
+          request('games', 'DELETE', path, 204)
+          request('games', 'GET', path, 404)
+          request('games', 'POST', '/api/board-games', 400, {**game, 'maxPlayers':1})
+          request('games', 'GET', '/api/board-games?page=0', 400)
+          request('games', 'DELETE', '/api/board-games/' + original[0]['id'], 409)
+
+          customer = {'fullName':'Test Customer', 'email':'test@example.com', 'memberNumber':'LAB4-001'}
+          original, _ = request('customers', 'GET', '/api/customers?page=1&amount=1', 200)
+          assert len(original) == 1 and 'card' not in original[0]
+          customer_read, location = request('customers', 'POST', '/api/customers', 201, customer)
+          path = '/api/customers/' + customer_read['id']
+          assert location == base + path
+          request('customers', 'GET', path, 200)
+          request('customers', 'POST', '/api/customers', 409, customer)
+          request('customers', 'PUT', path, 204, {**customer, 'email':'updated@example.com'})
+          read, _ = request('customers', 'GET', path, 200)
+          assert read['email'] == 'updated@example.com'
+          request('customers', 'DELETE', path, 204)
+          request('customers', 'GET', path, 404)
+          payload = {'checks':len(log), 'swagger':True, 'requests':log}
+          encoded = base64.b64encode(gzip.compress(json.dumps(payload, ensure_ascii=False).encode(), mtime=0)).decode()
+          for i, part in enumerate(textwrap.wrap(encoded, width=320)):
+              print(f'LAB4DATA|{i}|{part}')
+          PY
+          then
+            cat server.log
+            exit 1
+          fi
