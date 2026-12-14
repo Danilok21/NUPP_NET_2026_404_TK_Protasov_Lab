@@ -2,6 +2,8 @@ using System.ComponentModel.DataAnnotations;
 using BoardGameRental.Common;
 using BoardGameRental.Infrastructure.Models;
 using BoardGameRental.REST.Models;
+using BoardGameRental.REST.Identity;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
@@ -12,6 +14,7 @@ namespace BoardGameRental.REST.Controllers;
 [Route("api/customers")]
 public sealed class CustomersController(ICrudServiceAsync<RentalCustomerModel> service) : ControllerBase
 {
+    [Authorize(Policy = RentalRoles.ManageCatalog)]
     [HttpGet]
     public async Task<ActionResult<IEnumerable<CustomerResponse>>> GetAll(
         [FromQuery, Range(1, int.MaxValue)] int page = 1,
@@ -21,6 +24,7 @@ public sealed class CustomersController(ICrudServiceAsync<RentalCustomerModel> s
         return Ok(items.Select(ToResponse).ToArray());
     }
 
+    [Authorize(Policy = RentalRoles.ManageCatalog)]
     [HttpGet("{id:guid}")]
     [ProducesResponseType(typeof(CustomerResponse), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
@@ -36,6 +40,7 @@ public sealed class CustomersController(ICrudServiceAsync<RentalCustomerModel> s
         }
     }
 
+    [Authorize(Policy = RentalRoles.ManageCatalog)]
     [HttpPost]
     [ProducesResponseType(typeof(CustomerResponse), StatusCodes.Status201Created)]
     [ProducesResponseType(StatusCodes.Status409Conflict)]
@@ -55,6 +60,7 @@ public sealed class CustomersController(ICrudServiceAsync<RentalCustomerModel> s
         return CreatedAtAction(nameof(GetById), new { id = item.Id }, ToResponse(item));
     }
 
+    [Authorize(Policy = RentalRoles.ManageCatalog)]
     [HttpPut("{id:guid}")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
@@ -69,6 +75,7 @@ public sealed class CustomersController(ICrudServiceAsync<RentalCustomerModel> s
         return await SaveCustomer() ? NoContent() : DuplicateMemberNumber();
     }
 
+    [Authorize(Policy = RentalRoles.DeleteRecords)]
     [HttpDelete("{id:guid}")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
