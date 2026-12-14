@@ -1,0 +1,133 @@
+name: Lab 5 Identity verification
+on:
+  push:
+    branches: [lab5-check]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Generate Identity migration
+        run: |
+          dotnet tool install --tool-path "$RUNNER_TEMP/ef" --version 8.0.11 dotnet-ef
+          "$RUNNER_TEMP/ef/dotnet-ef" migrations add AddIdentity --project BoardGameRental.Infrastructure --startup-project BoardGameRental.Infrastructure --output-dir Migrations
+          dotnet build BoardGameRental.sln --configuration Release
+      - name: Verify HTTP and export evidence
+        env:
+          ASPNETCORE_ENVIRONMENT: Development
+          ASPNETCORE_URLS: http://127.0.0.1:5080
+        run: |
+          cp lab3-rental.db "$RUNNER_TEMP/lab5-rental.db"
+          export DatabasePath="$RUNNER_TEMP/lab5-rental.db"
+          export Bootstrap__Staff__Email="staff@example.test"
+          export Bootstrap__Admin__Email="admin@example.test"
+          export Bootstrap__Staff__Password="StaffAa1!$(python -c 'import secrets; print(secrets.token_hex(12))')"
+          export Bootstrap__Admin__Password="AdminAa1!$(python -c 'import secrets; print(secrets.token_hex(12))')"
+          dotnet run --project BoardGameRental.REST -c Release --no-build --no-launch-profile > server.log 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          if ! python - <<'PY'
+          import base64, gzip, json, os, secrets, sqlite3, textwrap, time
+          from pathlib import Path
+          from urllib.request import Request, urlopen
+          from urllib.error import HTTPError, URLError
+
+          base = 'http://127.0.0.1:5080'
+          log = []
+
+          def request(actor, method, path, status, data=None, token=None):
+              req = Request(base + path, method=method)
+              if data is not None:
+                  req.add_header('Content-Type', 'application/json')
+                  req.data = json.dumps(data).encode()
+              if token:
+                  req.add_header('Authorization', 'Bearer ' + token)
+              try:
+                  response = urlopen(req, timeout=5)
+              except HTTPError as error:
+                  response = error
+              with response:
+                  raw = response.read()
+                  body = json.loads(raw) if raw else None
+                  assert response.status == status, (method, path, response.status)
+              log.append({'actor': actor, 'method': method, 'path': path, 'status': status})
+              print(f'{actor}: {method} {path} -> {status}')
+              return body
+
+          for i in range(60):
+              try:
+                  with urlopen(base + '/swagger/v1/swagger.json', timeout=2) as response:
+                      spec = json.load(response)
+                  break
+              except URLError:
+                  time.sleep(0.35)
+          else:
+              raise RuntimeError('API did not start.')
+          assert spec['components']['securitySchemes']['Bearer']['scheme'] == 'bearer'
+          assert not spec['paths']['/api/board-games']['get'].get('security')
+          assert {'Bearer': []} in spec['paths']['/api/board-games']['post']['security']
+
+          user = {'email':'member@example.test', 'password':'MemberAa1!'+secrets.token_hex(12)}
+          game = {'title':'Identity test game', 'dailyRate':42, 'minimumAge':8,
+                  'minPlayers':2, 'maxPlayers':4, 'durationMinutes':45}
+          login_path = '/auth/login?useCookies=false'
+          request('Anonymous', 'POST', '/auth/register', 200, user)
+          request('Anonymous', 'POST', '/auth/register', 400, user)
+          request('Anonymous', 'POST', login_path, 401, {**user, 'password':'WrongAa1!0'})
+          session = request('Member', 'POST', login_path, 200, user)
+          assert session['tokenType'] == 'Bearer' and session['accessToken'] and session['refreshToken']
+          summary = {'tokenType': session['tokenType'], 'expiresIn': session['expiresIn'],
+                     'accessToken': '[приховано]', 'refreshToken': '[приховано]'}
+          member = session['accessToken']
+          request('Anonymous', 'GET', '/api/board-games?page=1&amount=1', 200)
+          request('Anonymous', 'POST', '/api/board-games', 401, game)
+          request('Invalid token', 'GET', '/api/account/me', 401, token='invalid')
+          profile = request('Member', 'GET', '/api/account/me', 200, token=member)
+          assert profile['roles'] == ['Member'] and profile['email'] == user['email']
+          request('Member', 'POST', '/api/board-games', 403, game, member)
+          request('Member', 'GET', '/api/customers', 403, token=member)
+
+          def staff_login(role):
+              data = {field.lower(): os.environ[f'Bootstrap__{role}__{field}'] for field in ('Email', 'Password')}
+              return request(role, 'POST', login_path, 200, data)['accessToken']
+
+          staff = staff_login('Staff')
+          staff_profile = request('Staff', 'GET', '/api/account/me', 200, token=staff)
+          assert 'Staff' in staff_profile['roles']
+          created = request('Staff', 'POST', '/api/board-games', 201, game, staff)
+          path = '/api/board-games/' + created['id']
+          request('Staff', 'PUT', path, 204, {**game, 'dailyRate':50}, staff)
+          request('Staff', 'DELETE', path, 403, token=staff)
+          admin = staff_login('Admin')
+          admin_profile = request('Admin', 'GET', '/api/account/me', 200, token=admin)
+          assert 'Admin' in admin_profile['roles']
+          request('Admin', 'DELETE', path, 204, token=admin)
+          request('Anonymous', 'GET', path, 404)
+
+          with sqlite3.connect(os.environ['DatabasePath']) as database:
+              applied = database.execute('SELECT MigrationId FROM __EFMigrationsHistory ORDER BY MigrationId').fetchall()
+              assert len(applied) == 2 and applied[-1][0].endswith('_AddIdentity')
+              assert database.execute('SELECT count(*) FROM BoardGames').fetchone() == (2,)
+              assert database.execute('SELECT count(*) FROM AspNetRoles').fetchone() == (3,)
+
+          sources = list(Path('BoardGameRental.Infrastructure/Migrations').glob('*_AddIdentity*.cs'))
+          assert len(sources) == 2
+          sources += [Path('BoardGameRental.Infrastructure/Migrations/BoardGameRentalContextModelSnapshot.cs')]
+          result = {'checks':len(log), 'requests':log, 'login':summary, 'profile':profile,
+                    'migration':applied[-1][0]}
+          files = {path.name:path.read_bytes() for path in sources}
+          files['lab5-results.json'] = json.dumps(result, ensure_ascii=False).encode()
+          for name, raw in files.items():
+              encoded = base64.b64encode(gzip.compress(raw, mtime=0)).decode()
+              for i, part in enumerate(textwrap.wrap(encoded, width=320)):
+                  print(f'LAB5DATA|{name}|{i}|{part}')
+          PY
+          then
+            cat server.log
+            exit 1
+          fi
